@@ -1,17 +1,96 @@
 {
   "expo": {
     "name": "KomiPad",
-    "slug": "KomiPad",
+    "slug": "komipad",
+    "scheme": "komipad",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
+    "splash": {
+      "backgroundColor": "#0B0C10"
+    },
     "ios": {
-      "supportsTablet": true
+      "bundleIdentifier": "com.komipad.reader",
+      "supportsTablet": true,
+      "requireFullScreen": false,
+      "infoPlist": {
+        "UIFileSharingEnabled": true,
+        "LSSupportsOpeningDocumentsInPlace": true,
+        "ITSAppUsesNonExemptEncryption": false,
+        "UISupportedInterfaceOrientations~ipad": [
+          "UIInterfaceOrientationPortrait",
+          "UIInterfaceOrientationPortraitUpsideDown",
+          "UIInterfaceOrientationLandscapeLeft",
+          "UIInterfaceOrientationLandscapeRight"
+        ],
+        "CFBundleDocumentTypes": [
+          {
+            "CFBundleTypeName": "Comic Book ZIP Archive",
+            "LSHandlerRank": "Owner",
+            "LSItemContentTypes": [
+              "public.cbz-archive",
+              "com.macitbetter.cbz-archive",
+              "public.zip-archive"
+            ]
+          },
+          {
+            "CFBundleTypeName": "Comic Book RAR Archive",
+            "LSHandlerRank": "Owner",
+            "LSItemContentTypes": [
+              "public.cbr-archive",
+              "com.rarlab.rar-archive"
+            ]
+          },
+          {
+            "CFBundleTypeName": "PDF Comic Document",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": [
+              "com.adobe.pdf"
+            ]
+          }
+        ],
+        "UTImportedTypeDeclarations": [
+          {
+            "UTTypeIdentifier": "public.cbz-archive",
+            "UTTypeDescription": "Comic Book ZIP Archive",
+            "UTTypeConformsTo": [
+              "public.zip-archive",
+              "public.data"
+            ],
+            "UTTypeTagSpecification": {
+              "public.filename-extension": [
+                "cbz"
+              ],
+              "public.mime-type": [
+                "application/vnd.comicbook+zip",
+                "application/x-cbz"
+              ]
+            }
+          },
+          {
+            "UTTypeIdentifier": "public.cbr-archive",
+            "UTTypeDescription": "Comic Book RAR Archive",
+            "UTTypeConformsTo": [
+              "public.data"
+            ],
+            "UTTypeTagSpecification": {
+              "public.filename-extension": [
+                "cbr"
+              ],
+              "public.mime-type": [
+                "application/vnd.comicbook-rar",
+                "application/x-cbr"
+              ]
+            }
+          }
+        ]
+      }
     },
     "android": {
+      "package": "com.komipad.reader",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#0B0C10",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -19,7 +98,23 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
+      "bundler": "metro",
       "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-sqlite",
+      "expo-image",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false
+        }
+      ],
+      "expo-localization"
+    ],
+    "experiments": {
+      "typedRoutes": true
     }
   }
 }

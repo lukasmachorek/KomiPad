@@ -1,0 +1,88 @@
+name: Build Unsigned IPA (LiveContainer)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    name: Typecheck & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run Jest unit tests
+        run: npm test
+
+  build-ios-ipa:
+    name: Build Unsigned iPadOS IPA
+    needs: verify
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Run Expo Prebuild (iOS)
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install --repo-update
+
+      - name: Build unsigned Release archive (arm64 device)
+        run: |
+          set -o pipefail
+          WORKSPACE=$(find ios -maxdepth 1 -name "*.xcworkspace" | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME"
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath "$PWD/build/KomiPad.xcarchive" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            archive
+
+      - name: Package Payload into unsigned IPA for LiveContainer
+        run: |
+          mkdir -p build/ipa/Payload
+          APP_PATH=$(find build/KomiPad.xcarchive/Products/Applications -maxdepth 1 -name "*.app" | head -n 1)
+          cp -R "$APP_PATH" build/ipa/Payload/
+          cd build/ipa
+          zip -qry KomiPad-unsigned.ipa Payload
+          ls -lh KomiPad-unsigned.ipa
+
+      - name: Upload KomiPad-unsigned.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KomiPad-unsigned-ipa
+          path: build/ipa/KomiPad-unsigned.ipa
+          retention-days: 30
