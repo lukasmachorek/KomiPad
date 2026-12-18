@@ -14,9 +14,30 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useTranslation } from 'react-i18next';
 import { SeriesCoverCard } from '@/components/SeriesCoverCard';
-import { addOpdsSource, deleteOpdsSource, listOpdsSources } from '@/db/repositories';
+import {
+  addOpdsSource,
+  addPaperbackRepo,
+  createSqlitePaperbackStateAdapter,
+  deleteOpdsSource,
+  deletePaperbackRepo,
+  listInstalledPaperbackSources,
+  listOpdsSources,
+  listPaperbackRepos,
+  saveInstalledPaperbackSource,
+  uninstallPaperbackSource,
+} from '@/db/repositories';
 import { ContentLanguageFilter } from '@/i18n';
 import { useDownloadManager } from '@/services/downloadManager';
+import {
+  fetchPaperbackRepositoryManifest,
+  fetchPaperbackSourceScript,
+  PaperbackManifestSource,
+} from '@/services/paperback/repoClient';
+import {
+  InstalledPaperbackSource,
+  listPaperbackExtensionIssues,
+  searchPaperbackExtension,
+} from '@/services/paperback/runtime';
 import {
   getInternetArchiveIssues,
   searchInternetArchiveComics,
@@ -26,9 +47,9 @@ import { buildBasicAuthHeader, fetchOpdsFeed } from '@/services/sources/opdsSour
 import { OpdsCatalogNode, RemoteIssueItem, RemoteSeriesItem } from '@/services/sources/types';
 import { useSettingsStore } from '@/store/settingsStore';
 import { getTheme, RADII } from '@/theme/tokens';
-import { OpdsSourceConfig } from '@/types/models';
+import { OpdsSourceConfig, PaperbackRepoConfig } from '@/types/models';
 
-type SourceTab = 'archive' | 'mangadex' | 'opds';
+type SourceTab = 'archive' | 'mangadex' | 'opds' | 'paperback';
 
 export default function DiscoverScreen() {
   const { t } = useTranslation();
@@ -59,6 +80,17 @@ export default function DiscoverScreen() {
   const [newOpdsUser, setNewOpdsUser] = useState('');
   const [newOpdsPass, setNewOpdsPass] = useState('');
 
+  // Paperback extension host state
+  const [pbRepos, setPbRepos] = useState<PaperbackRepoConfig[]>([]);
+  const [pbInstalled, setPbInstalled] = useState<InstalledPaperbackSource[]>([]);
+  const [activePbSource, setActivePbSource] = useState<InstalledPaperbackSource | null>(null);
+  const [pbRepoModal, setPbRepoModal] = useState(false);
+  const [newPbRepoUrl, setNewPbRepoUrl] = useState('');
+  const [addingPbRepo, setAddingPbRepo] = useState(false);
+  const [browsingRepoId, setBrowsingRepoId] = useState<string | null>(null);
+  const [repoCatalogSources, setRepoCatalogSources] = useState<PaperbackManifestSource[]>([]);
+  const [installingSourceId, setInstallingSourceId] = useState<string | null>(null);
+
   // Series detail modal for downloading issues
   const [selectedSeries, setSelectedSeries] = useState<RemoteSeriesItem | null>(null);
   const [seriesIssues, setSeriesIssues] = useState<RemoteIssueItem[]>([]);
@@ -68,15 +100,29 @@ export default function DiscoverScreen() {
   const columns = contentWidth >= 900 ? 5 : contentWidth >= 600 ? 4 : 2;
   const cardWidth = Math.floor((contentWidth - 48 - 18 * (columns - 1)) / columns);
 
-  const loadOpdsServers = async () => {
-    const list = await listOpdsSources();
-    setOpdsServers(list);
+  const refreshSavedSources = async () => {
+    const [opds, repos, installed] = await Promise.all([
+      listOpdsSources(),
+      listPaperbackRepos(),
+      listInstalledPaperbackSources(),
+    ]);
+    setOpdsServers(opds);
+    setPbRepos(repos);
+    setPbInstalled(installed);
   };
 
   useEffect(() => {
     let cancelled = false;
-    void listOpdsSources().then((list) => {
-      if (!cancelled) setOpdsServers(list);
+    void Promise.all([
+      listOpdsSources(),
+      listPaperbackRepos(),
+      listInstalledPaperbackSources(),
+    ]).then(([opds, repos, installed]) => {
+      if (!cancelled) {
+        setOpdsServers(opds);
+        setPbRepos(repos);
+        setPbInstalled(installed);
+      }
     });
     return () => {
       cancelled = true;
@@ -85,6 +131,26 @@ export default function DiscoverScreen() {
 
   const runSearch = async (tab = sourceTab, q = searchText, lang = langFilter) => {
     if (tab === 'opds') return;
+    if (tab === 'paperback') {
+      if (!activePbSource) return;
+      setLoading(true);
+      setErrorMsg(null);
+      try {
+        const items = await searchPaperbackExtension(
+          activePbSource,
+          q,
+          createSqlitePaperbackStateAdapter(activePbSource.id)
+        );
+        setResults(items);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+        setResults([]);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -103,11 +169,19 @@ export default function DiscoverScreen() {
 
   useEffect(() => {
     if (sourceTab === 'opds') return;
+    if (sourceTab === 'paperback' && !activePbSource) return;
+
     let cancelled = false;
-    const fetchItems =
+    const fetchPromise =
       sourceTab === 'archive'
         ? searchInternetArchiveComics(searchText, langFilter, 24)
-        : searchMangaDex(searchText, langFilter, 24);
+        : sourceTab === 'mangadex'
+          ? searchMangaDex(searchText, langFilter, 24)
+          : searchPaperbackExtension(
+              activePbSource!,
+              searchText,
+              createSqlitePaperbackStateAdapter(activePbSource!.id)
+            );
 
     void Promise.resolve()
       .then(() => {
@@ -115,7 +189,7 @@ export default function DiscoverScreen() {
           setLoading(true);
           setErrorMsg(null);
         }
-        return fetchItems;
+        return fetchPromise;
       })
       .then((items) => {
         if (!cancelled) {
@@ -135,7 +209,7 @@ export default function DiscoverScreen() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceTab, langFilter]);
+  }, [sourceTab, langFilter, activePbSource]);
 
   const openOpdsUrl = async (server: OpdsSourceConfig, url: string, pushHistory = false) => {
     setLoading(true);
@@ -170,7 +244,72 @@ export default function DiscoverScreen() {
     setNewOpdsUser('');
     setNewOpdsPass('');
     setAddServerModal(false);
-    await loadOpdsServers();
+    await refreshSavedSources();
+  };
+
+  const handleAddPaperbackRepo = async () => {
+    if (!newPbRepoUrl.trim()) return;
+    setAddingPbRepo(true);
+    try {
+      const manifest = await fetchPaperbackRepositoryManifest(newPbRepoUrl);
+      const savedRepo = await addPaperbackRepo(manifest.repoName, manifest.baseUrl);
+      setNewPbRepoUrl('');
+      setPbRepoModal(false);
+      await refreshSavedSources();
+      setBrowsingRepoId(savedRepo.id);
+      setRepoCatalogSources(manifest.sources);
+      Alert.alert(
+        manifest.repoName,
+        t('discover.pbLoadedSources', { count: manifest.sources.length })
+      );
+    } catch (err) {
+      Alert.alert(t('common.failed'), err instanceof Error ? err.message : String(err));
+    } finally {
+      setAddingPbRepo(false);
+    }
+  };
+
+  const handleBrowsePbRepo = async (repo: PaperbackRepoConfig) => {
+    if (browsingRepoId === repo.id) {
+      setBrowsingRepoId(null);
+      setRepoCatalogSources([]);
+      return;
+    }
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const manifest = await fetchPaperbackRepositoryManifest(repo.baseUrl);
+      setBrowsingRepoId(repo.id);
+      setRepoCatalogSources(manifest.sources);
+    } catch (err) {
+      Alert.alert(t('common.failed'), err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleInstallPbSource = async (repoId: string, src: PaperbackManifestSource) => {
+    setInstallingSourceId(src.id);
+    try {
+      const script = await fetchPaperbackSourceScript(src.sourceJsUrl);
+      const saved = await saveInstalledPaperbackSource({
+        repoId,
+        sourceId: src.id,
+        name: src.name,
+        version: src.version,
+        iconUrl: src.iconUrl,
+        author: src.author,
+        description: src.description,
+        websiteBaseURL: src.websiteBaseURL,
+        sourceJs: script,
+      });
+      await refreshSavedSources();
+      setActivePbSource(saved);
+    } catch (err) {
+      Alert.alert(t('common.failed'), err instanceof Error ? err.message : String(err));
+    } finally {
+      setInstallingSourceId(null);
+    }
   };
 
   const openSeriesDetail = async (item: RemoteSeriesItem) => {
@@ -187,6 +326,13 @@ export default function DiscoverScreen() {
       } else if (item.sourceType === 'opds' && item.feedUrl) {
         const node = await fetchOpdsFeed(item.feedUrl, item.authHeader);
         setSeriesIssues(node.acquisitions);
+      } else if (item.sourceType === 'paperback' && activePbSource && item.feedUrl) {
+        const issues = await listPaperbackExtensionIssues(
+          activePbSource,
+          item.feedUrl,
+          createSqlitePaperbackStateAdapter(activePbSource.id)
+        );
+        setSeriesIssues(issues);
       }
     } catch (err) {
       Alert.alert(t('common.failed'), err instanceof Error ? err.message : String(err));
@@ -213,13 +359,20 @@ export default function DiscoverScreen() {
               { id: 'archive', label: t('discover.sourceArchive'), icon: 'library-outline' },
               { id: 'mangadex', label: t('discover.sourceMangadex'), icon: 'globe-outline' },
               { id: 'opds', label: t('discover.sourceOpds'), icon: 'server-outline' },
+              { id: 'paperback', label: t('discover.sourcePaperback'), icon: 'extension-puzzle-outline' },
             ] as const
           ).map((tab) => {
             const active = sourceTab === tab.id;
             return (
               <Pressable
                 key={tab.id}
-                onPress={() => setSourceTab(tab.id)}
+                onPress={() => {
+                  setSourceTab(tab.id);
+                  setErrorMsg(null);
+                  if (tab.id === 'paperback' && !activePbSource && pbInstalled.length > 0) {
+                    setActivePbSource(pbInstalled[0]);
+                  }
+                }}
                 style={[
                   styles.sourcePill,
                   {
@@ -247,7 +400,7 @@ export default function DiscoverScreen() {
         </View>
 
         {/* Online Search + Language Filter (Archive & MangaDex) */}
-        {sourceTab !== 'opds' && (
+        {(sourceTab === 'archive' || sourceTab === 'mangadex') && (
           <View style={styles.searchSection}>
             <View style={styles.searchRow}>
               <View
@@ -310,6 +463,246 @@ export default function DiscoverScreen() {
               <Text style={[styles.czechHint, { color: theme.textMuted }]}>
                 {t('discover.czechNote')}
               </Text>
+            )}
+          </View>
+        )}
+
+        {/* Paperback Extensions Manager & Browser */}
+        {sourceTab === 'paperback' && (
+          <View style={styles.opdsSection}>
+            <View style={styles.opdsHeader}>
+              <Text style={[styles.sectionTitle, { color: theme.text }]}>
+                {t('discover.pbRepos')}
+              </Text>
+              <Pressable
+                onPress={() => setPbRepoModal(true)}
+                style={[styles.searchBtn, { backgroundColor: theme.accent }]}
+              >
+                <Ionicons name="add" size={18} color="#FFF" />
+                <Text style={styles.searchBtnText}>{t('discover.addPbRepo')}</Text>
+              </Pressable>
+            </View>
+
+            {pbRepos.length === 0 ? (
+              <View
+                style={[
+                  styles.emptyBox,
+                  { backgroundColor: theme.surface, borderColor: theme.border },
+                ]}
+              >
+                <Ionicons name="extension-puzzle-outline" size={38} color={theme.textMuted} />
+                <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+                  {t('discover.pbNoRepos')}
+                </Text>
+              </View>
+            ) : (
+              <View style={{ gap: 10 }}>
+                {pbRepos.map((repo) => {
+                  const expanded = browsingRepoId === repo.id;
+                  return (
+                    <View
+                      key={repo.id}
+                      style={[
+                        styles.pbRepoCard,
+                        { backgroundColor: theme.surface, borderColor: theme.border },
+                      ]}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                        <Pressable
+                          style={{ flex: 1 }}
+                          onPress={() => void handleBrowsePbRepo(repo)}
+                        >
+                          <Text style={[styles.serverName, { color: theme.text }]}>{repo.name}</Text>
+                          <Text style={[styles.serverUrl, { color: theme.textMuted }]} numberOfLines={1}>
+                            {repo.baseUrl}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => void handleBrowsePbRepo(repo)}
+                          style={[
+                            styles.dlBtn,
+                            { backgroundColor: theme.surfaceElevated },
+                          ]}
+                        >
+                          <Ionicons
+                            name={expanded ? 'chevron-up' : 'chevron-down'}
+                            size={16}
+                            color={theme.text}
+                          />
+                        </Pressable>
+                        <Pressable
+                          onPress={() =>
+                            void deletePaperbackRepo(repo.id).then(() => {
+                              if (browsingRepoId === repo.id) {
+                                setBrowsingRepoId(null);
+                                setRepoCatalogSources([]);
+                              }
+                              return refreshSavedSources();
+                            })
+                          }
+                          style={{ padding: 6 }}
+                        >
+                          <Ionicons name="trash-outline" size={18} color={theme.danger} />
+                        </Pressable>
+                      </View>
+
+                      {expanded && repoCatalogSources.length > 0 && (
+                        <View style={{ marginTop: 12, gap: 8 }}>
+                          {repoCatalogSources.map((src) => {
+                            const existing = pbInstalled.find(
+                              (inst) => inst.repoId === repo.id && inst.sourceId === src.id
+                            );
+                            const busy = installingSourceId === src.id;
+                            return (
+                              <View
+                                key={src.id}
+                                style={[
+                                  styles.pbSourceRow,
+                                  { borderTopColor: theme.border },
+                                ]}
+                              >
+                                <View style={{ flex: 1 }}>
+                                  <Text style={{ color: theme.text, fontWeight: '700' }}>
+                                    {src.name}{' '}
+                                    <Text style={{ color: theme.textMuted, fontWeight: '500' }}>
+                                      v{src.version}
+                                    </Text>
+                                  </Text>
+                                  {src.description ? (
+                                    <Text
+                                      style={{ color: theme.textSecondary, fontSize: 12 }}
+                                      numberOfLines={2}
+                                    >
+                                      {src.description}
+                                    </Text>
+                                  ) : null}
+                                </View>
+                                <Pressable
+                                  disabled={busy}
+                                  onPress={() => void handleInstallPbSource(repo.id, src)}
+                                  style={[
+                                    styles.dlBtn,
+                                    {
+                                      backgroundColor: existing
+                                        ? theme.surfaceElevated
+                                        : theme.accent,
+                                    },
+                                  ]}
+                                >
+                                  {busy ? (
+                                    <ActivityIndicator size="small" color="#FFF" />
+                                  ) : (
+                                    <Text
+                                      style={{
+                                        color: existing ? theme.success : '#FFF',
+                                        fontSize: 12,
+                                        fontWeight: '700',
+                                      }}
+                                    >
+                                      {existing ? 'OK / Update' : t('discover.pbInstall')}
+                                    </Text>
+                                  )}
+                                </Pressable>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+
+            {/* Installed Extensions Chips */}
+            {pbInstalled.length > 0 && (
+              <View style={{ gap: 10, marginTop: 8 }}>
+                <Text style={[styles.sectionTitle, { color: theme.text }]}>
+                  {t('discover.pbInstalled')}
+                </Text>
+                <View style={styles.sourceBar}>
+                  {pbInstalled.map((inst) => {
+                    const active = activePbSource?.id === inst.id;
+                    return (
+                      <View
+                        key={inst.id}
+                        style={[
+                          styles.sourcePill,
+                          {
+                            backgroundColor: active ? theme.accentSoft : theme.surface,
+                            borderColor: active ? theme.accent : theme.border,
+                          },
+                        ]}
+                      >
+                        <Pressable
+                          onPress={() => setActivePbSource(inst)}
+                          style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                        >
+                          <Ionicons
+                            name="cube-outline"
+                            size={15}
+                            color={active ? theme.accent : theme.textSecondary}
+                          />
+                          <Text
+                            style={[
+                              styles.sourcePillText,
+                              { color: active ? theme.accent : theme.text },
+                            ]}
+                          >
+                            {inst.name}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() =>
+                            void uninstallPaperbackSource(inst.id).then(() => {
+                              if (activePbSource?.id === inst.id) {
+                                setActivePbSource(null);
+                                setResults([]);
+                              }
+                              return refreshSavedSources();
+                            })
+                          }
+                          style={{ marginLeft: 4 }}
+                        >
+                          <Ionicons name="close-circle" size={16} color={theme.textMuted} />
+                        </Pressable>
+                      </View>
+                    );
+                  })}
+                </View>
+
+                {activePbSource ? (
+                  <View style={styles.searchRow}>
+                    <View
+                      style={[
+                        styles.searchBox,
+                        { backgroundColor: theme.surface, borderColor: theme.border },
+                      ]}
+                    >
+                      <Ionicons name="search" size={18} color={theme.textMuted} />
+                      <TextInput
+                        value={searchText}
+                        onChangeText={setSearchText}
+                        onSubmitEditing={() => void runSearch('paperback')}
+                        placeholder={`${t('common.search')} (${activePbSource.name})...`}
+                        placeholderTextColor={theme.textMuted}
+                        returnKeyType="search"
+                        style={[styles.searchInput, { color: theme.text }]}
+                      />
+                    </View>
+                    <Pressable
+                      onPress={() => void runSearch('paperback')}
+                      style={[styles.searchBtn, { backgroundColor: theme.accent }]}
+                    >
+                      <Text style={styles.searchBtnText}>{t('common.search')}</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Text style={{ color: theme.textMuted, fontSize: 13 }}>
+                    {t('discover.pbSelectExtension')}
+                  </Text>
+                )}
+              </View>
             )}
           </View>
         )}
@@ -386,7 +779,7 @@ export default function DiscoverScreen() {
                         </Text>
                       </Pressable>
                       <Pressable
-                        onPress={() => void deleteOpdsSource(srv.id).then(loadOpdsServers)}
+                        onPress={() => void deleteOpdsSource(srv.id).then(refreshSavedSources)}
                         style={{ padding: 8 }}
                       >
                         <Ionicons name="trash-outline" size={18} color={theme.danger} />
@@ -500,9 +893,13 @@ export default function DiscoverScreen() {
           </View>
         )}
 
-        {/* Archive / MangaDex Results Grid */}
-        {sourceTab !== 'opds' && !loading && !errorMsg && (
-          results.length === 0 ? (
+        {/* Results Grid (Archive, MangaDex, or active Paperback extension) */}
+        {(sourceTab === 'archive' ||
+          sourceTab === 'mangadex' ||
+          (sourceTab === 'paperback' && activePbSource !== null)) &&
+          !loading &&
+          !errorMsg &&
+          (results.length === 0 ? (
             <View
               style={[
                 styles.emptyBox,
@@ -528,8 +925,7 @@ export default function DiscoverScreen() {
                 />
               ))}
             </View>
-          )
-        )}
+          ))}
       </ScrollView>
 
       {/* Series Issues Download Modal */}
@@ -701,6 +1097,61 @@ export default function DiscoverScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* Add Paperback Repository Modal */}
+      <Modal
+        visible={pbRepoModal}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setPbRepoModal(false)}
+      >
+        <View style={[styles.modalBackdrop, { backgroundColor: theme.overlay }]}>
+          <View
+            style={[
+              styles.modalSheet,
+              { backgroundColor: theme.surface, borderColor: theme.border, gap: 12 },
+            ]}
+          >
+            <Text style={[styles.modalTitle, { color: theme.text }]}>
+              {t('discover.addPbRepoTitle')}
+            </Text>
+            <TextInput
+              value={newPbRepoUrl}
+              onChangeText={setNewPbRepoUrl}
+              placeholder={t('discover.pbRepoPlaceholder')}
+              placeholderTextColor={theme.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              style={[
+                styles.modalInput,
+                { backgroundColor: theme.bg, borderColor: theme.border, color: theme.text },
+              ]}
+            />
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 8 }}>
+              <Pressable
+                onPress={() => setPbRepoModal(false)}
+                style={[styles.secondaryBtn, { borderColor: theme.border }]}
+              >
+                <Text style={{ color: theme.textSecondary, fontWeight: '600' }}>
+                  {t('common.cancel')}
+                </Text>
+              </Pressable>
+              <Pressable
+                disabled={addingPbRepo}
+                onPress={() => void handleAddPaperbackRepo()}
+                style={[styles.searchBtn, { backgroundColor: theme.accent }]}
+              >
+                {addingPbRepo ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <Text style={styles.searchBtnText}>{t('common.save')}</Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -779,6 +1230,18 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: RADII.md,
     padding: 14,
+  },
+  pbRepoCard: {
+    borderWidth: 1,
+    borderRadius: RADII.md,
+    padding: 14,
+  },
+  pbSourceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
   },
   serverName: { fontSize: 15, fontWeight: '700' },
   serverUrl: { fontSize: 12, marginTop: 2 },

@@ -111,7 +111,8 @@
           "microphonePermission": false
         }
       ],
-      "expo-localization"
+      "expo-localization",
+      "./plugins/withXcode16PodFix"
     ],
     "experiments": {
       "typedRoutes": true

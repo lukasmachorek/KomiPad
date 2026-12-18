@@ -84,6 +84,37 @@ CREATE TABLE IF NOT EXISTS opds_sources (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS paperback_repos (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  base_url TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS paperback_sources (
+  id TEXT PRIMARY KEY NOT NULL,
+  repo_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  version TEXT NOT NULL,
+  icon_url TEXT,
+  author TEXT,
+  description TEXT,
+  website_base_url TEXT,
+  source_js TEXT NOT NULL,
+  installed_at INTEGER NOT NULL,
+  FOREIGN KEY (repo_id) REFERENCES paperback_repos(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pb_sources_unique ON paperback_sources(repo_id, source_id);
+
+CREATE TABLE IF NOT EXISTS paperback_source_state (
+  source_key TEXT NOT NULL,
+  state_key TEXT NOT NULL,
+  value_json TEXT NOT NULL,
+  PRIMARY KEY (source_key, state_key)
+);
+
 CREATE TABLE IF NOT EXISTS reading_sessions (
   id TEXT PRIMARY KEY NOT NULL,
   issue_id TEXT NOT NULL,

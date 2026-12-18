@@ -48,16 +48,19 @@ jobs:
       - name: Run Expo Prebuild (iOS)
         run: npx expo prebuild --platform ios --clean --no-install
 
+      - name: Configure Node binary for Xcode scripts
+        run: echo "export NODE_BINARY=$(which node)" > ios/.xcode.env.local
+
       - name: Install CocoaPods
         working-directory: ios
         run: pod install --repo-update
 
       - name: Build unsigned Release archive (arm64 device)
         run: |
-          set -o pipefail
           WORKSPACE=$(find ios -maxdepth 1 -name "*.xcworkspace" | head -n 1)
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
           echo "Building workspace=$WORKSPACE scheme=$SCHEME"
+          set +e
           xcodebuild \
             -workspace "$WORKSPACE" \
             -scheme "$SCHEME" \
@@ -69,7 +72,18 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=NO \
-            archive
+            ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            archive > build_xcode.log 2>&1
+          STATUS=$?
+          set -e
+          if [ $STATUS -ne 0 ]; then
+            echo "=== XCODEBUILD ERRORS ==="
+            grep -E "(error:|fatal error:|ARCHIVE FAILED|The following build commands failed)" build_xcode.log | tail -n 80 || true
+            echo "=== TAIL OF BUILD LOG ==="
+            tail -n 60 build_xcode.log
+            exit $STATUS
+          fi
+          echo "Archive succeeded!"
 
       - name: Package Payload into unsigned IPA for LiveContainer
         run: |

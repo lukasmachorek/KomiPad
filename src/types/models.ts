@@ -1,7 +1,7 @@
 export type ReadingDirection = 'ltr' | 'rtl' | 'vertical';
 export type ComicLanguage = 'en' | 'cs' | 'other';
 export type ComicFileFormat = 'cbz' | 'cbr' | 'pdf' | 'images';
-export type SourceType = 'local' | 'archive' | 'mangadex' | 'opds';
+export type SourceType = 'local' | 'archive' | 'mangadex' | 'opds' | 'paperback';
 export type DownloadStatus = 'remote' | 'queued' | 'downloading' | 'paused' | 'downloaded' | 'failed';
 export type ReaderMode = 'single' | 'spread' | 'guided' | 'vertical';
 export type VisualFilter = 'normal' | 'night' | 'sepia' | 'contrast' | 'invert';
@@ -105,6 +105,13 @@ export interface OpdsSourceConfig {
   url: string;
   username: string | null;
   password: string | null;
+  createdAt: number;
+}
+
+export interface PaperbackRepoConfig {
+  id: string;
+  name: string;
+  baseUrl: string;
   createdAt: number;
 }
 

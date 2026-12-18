@@ -22,14 +22,7 @@ public class KomiPadNativeModule: Module {
 
       try fileManager.createDirectory(at: destURL, withIntermediateDirectories: true)
 
-      guard let archive = Archive(url: sourceURL, accessMode: .read) else {
-        throw NSError(
-          domain: "KomiPadNative",
-          code: 1001,
-          userInfo: [NSLocalizedDescriptionKey: "Cannot open ZIP/CBZ archive at \(sourcePath)"]
-        )
-      }
-
+      let archive = try Archive(url: sourceURL, accessMode: .read)
       var extractedPaths: [String] = []
       let standardizedDest = destURL.standardizedFileURL.path
 
@@ -55,29 +48,26 @@ public class KomiPadNativeModule: Module {
 
     AsyncFunction("extractRar") { (sourcePath: String, destDir: String) throws -> [String] in
       let fileManager = FileManager.default
-      let cleanSource = Self.cleanPath(sourcePath)
+      let sourceURL = URL(fileURLWithPath: Self.cleanPath(sourcePath))
       let destURL = URL(fileURLWithPath: Self.cleanPath(destDir), isDirectory: true)
 
       try fileManager.createDirectory(at: destURL, withIntermediateDirectories: true)
 
-      let archive = try URKArchive(path: cleanSource)
-      let filenames = try archive.listFilenames()
-      let standardizedDest = destURL.standardizedFileURL.path
+      let archive = try URKArchive(url: sourceURL)
+      try archive.extractFiles(to: destURL.path, overwrite: true)
+
       var extractedPaths: [String] = []
-
-      for filename in filenames {
-        let targetURL = destURL.appendingPathComponent(filename).standardizedFileURL
-        guard targetURL.path.hasPrefix(standardizedDest) else { continue }
-        // Skip directory entries
-        if filename.hasSuffix("/") { continue }
-
-        let data = try archive.extractData(fromFile: filename)
-        try fileManager.createDirectory(
-          at: targetURL.deletingLastPathComponent(),
-          withIntermediateDirectories: true
-        )
-        try data.write(to: targetURL, options: .atomic)
-        extractedPaths.append(targetURL.path)
+      if let enumerator = fileManager.enumerator(
+        at: destURL,
+        includingPropertiesForKeys: [.isRegularFileKey],
+        options: [.skipsHiddenFiles]
+      ) {
+        for case let fileURL as URL in enumerator {
+          let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey])
+          if values?.isRegularFile == true {
+            extractedPaths.append(fileURL.path)
+          }
+        }
       }
 
       return extractedPaths

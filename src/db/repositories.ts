@@ -7,6 +7,7 @@ import {
   Issue,
   OpdsSourceConfig,
   PageAnnotation,
+  PaperbackRepoConfig,
   ReadingDirection,
   ReadingStatsSummary,
   Series,
@@ -14,6 +15,7 @@ import {
   SourceType,
 } from '@/types/models';
 import { generateId, getDatabase } from './database';
+import type { InstalledPaperbackSource, PaperbackStateAdapter } from '@/services/paperback/runtime';
 
 // --- Row Mappers ---
 
@@ -664,6 +666,208 @@ export async function addOpdsSource(input: {
 export async function deleteOpdsSource(id: string): Promise<void> {
   const db = await getDatabase();
   await db.runAsync('DELETE FROM opds_sources WHERE id = ?', id);
+}
+
+// --- Paperback Repositories & Installed Extensions ---
+
+export async function listPaperbackRepos(): Promise<PaperbackRepoConfig[]> {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<{
+    id: string;
+    name: string;
+    base_url: string;
+    created_at: number;
+  }>('SELECT * FROM paperback_repos ORDER BY created_at DESC');
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    baseUrl: r.base_url,
+    createdAt: r.created_at,
+  }));
+}
+
+export async function addPaperbackRepo(name: string, baseUrl: string): Promise<PaperbackRepoConfig> {
+  const db = await getDatabase();
+  const normalizedUrl = baseUrl.trim().replace(/\/+$/, '');
+  const existing = await db.getFirstAsync<{
+    id: string;
+    name: string;
+    base_url: string;
+    created_at: number;
+  }>('SELECT * FROM paperback_repos WHERE base_url = ?', normalizedUrl);
+  if (existing) {
+    return {
+      id: existing.id,
+      name: existing.name,
+      baseUrl: existing.base_url,
+      createdAt: existing.created_at,
+    };
+  }
+  const id = generateId('pbrepo');
+  const now = Date.now();
+  await db.runAsync(
+    'INSERT INTO paperback_repos (id, name, base_url, created_at) VALUES (?, ?, ?, ?)',
+    id,
+    name.trim() || normalizedUrl,
+    normalizedUrl,
+    now
+  );
+  return { id, name: name.trim() || normalizedUrl, baseUrl: normalizedUrl, createdAt: now };
+}
+
+export async function deletePaperbackRepo(repoId: string): Promise<void> {
+  const db = await getDatabase();
+  await db.runAsync('DELETE FROM paperback_repos WHERE id = ?', repoId);
+}
+
+interface PaperbackSourceRow {
+  id: string;
+  repo_id: string;
+  source_id: string;
+  name: string;
+  version: string;
+  icon_url: string | null;
+  author: string | null;
+  description: string | null;
+  website_base_url: string | null;
+  source_js: string;
+  installed_at: number;
+}
+
+function mapPaperbackSource(r: PaperbackSourceRow): InstalledPaperbackSource {
+  return {
+    id: r.id,
+    repoId: r.repo_id,
+    sourceId: r.source_id,
+    name: r.name,
+    version: r.version,
+    iconUrl: r.icon_url,
+    author: r.author,
+    description: r.description,
+    websiteBaseURL: r.website_base_url,
+    sourceJs: r.source_js,
+    installedAt: r.installed_at,
+  };
+}
+
+export async function listInstalledPaperbackSources(): Promise<InstalledPaperbackSource[]> {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<PaperbackSourceRow>(
+    'SELECT * FROM paperback_sources ORDER BY name ASC'
+  );
+  return rows.map(mapPaperbackSource);
+}
+
+export async function getInstalledPaperbackSourceById(
+  id: string
+): Promise<InstalledPaperbackSource | null> {
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<PaperbackSourceRow>(
+    'SELECT * FROM paperback_sources WHERE id = ?',
+    id
+  );
+  return row ? mapPaperbackSource(row) : null;
+}
+
+export async function saveInstalledPaperbackSource(input: {
+  repoId: string;
+  sourceId: string;
+  name: string;
+  version: string;
+  iconUrl: string | null;
+  author: string | null;
+  description: string | null;
+  websiteBaseURL: string | null;
+  sourceJs: string;
+}): Promise<InstalledPaperbackSource> {
+  const db = await getDatabase();
+  const now = Date.now();
+  const existing = await db.getFirstAsync<PaperbackSourceRow>(
+    'SELECT * FROM paperback_sources WHERE repo_id = ? AND source_id = ?',
+    input.repoId,
+    input.sourceId
+  );
+
+  if (existing) {
+    await db.runAsync(
+      `UPDATE paperback_sources
+       SET name = ?, version = ?, icon_url = ?, author = ?, description = ?,
+           website_base_url = ?, source_js = ?, installed_at = ?
+       WHERE id = ?`,
+      input.name,
+      input.version,
+      input.iconUrl,
+      input.author,
+      input.description,
+      input.websiteBaseURL,
+      input.sourceJs,
+      now,
+      existing.id
+    );
+    return {
+      ...mapPaperbackSource(existing),
+      ...input,
+      installedAt: now,
+    };
+  }
+
+  const id = generateId('pbsrc');
+  await db.runAsync(
+    `INSERT INTO paperback_sources (
+      id, repo_id, source_id, name, version, icon_url, author,
+      description, website_base_url, source_js, installed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    id,
+    input.repoId,
+    input.sourceId,
+    input.name,
+    input.version,
+    input.iconUrl,
+    input.author,
+    input.description,
+    input.websiteBaseURL,
+    input.sourceJs,
+    now
+  );
+
+  return {
+    id,
+    ...input,
+    installedAt: now,
+  };
+}
+
+export async function uninstallPaperbackSource(id: string): Promise<void> {
+  const db = await getDatabase();
+  await db.runAsync('DELETE FROM paperback_sources WHERE id = ?', id);
+}
+
+export function createSqlitePaperbackStateAdapter(sourceKey: string): PaperbackStateAdapter {
+  return {
+    async get(key: string) {
+      const db = await getDatabase();
+      const row = await db.getFirstAsync<{ value_json: string }>(
+        'SELECT value_json FROM paperback_source_state WHERE source_key = ? AND state_key = ?',
+        sourceKey,
+        key
+      );
+      if (!row) return undefined;
+      try {
+        return JSON.parse(row.value_json);
+      } catch {
+        return row.value_json;
+      }
+    },
+    async set(key: string, value: unknown) {
+      const db = await getDatabase();
+      await db.runAsync(
+        'INSERT OR REPLACE INTO paperback_source_state (source_key, state_key, value_json) VALUES (?, ?, ?)',
+        sourceKey,
+        key,
+        JSON.stringify(value ?? null)
+      );
+    },
+  };
 }
 
 // --- Reading Statistics ---

@@ -3,10 +3,13 @@ import { File } from 'expo-file-system';
 import { generateId } from '@/db/database';
 import {
   createOrUpdateIssue,
+  createSqlitePaperbackStateAdapter,
   findOrCreateSeries,
+  getInstalledPaperbackSourceById,
   updateIssueDownloadState,
   updateSeriesCover,
 } from '@/db/repositories';
+import { resolvePaperbackChapterPages } from '@/services/paperback/runtime';
 import { extractComicArchiveToIssueDir } from '@/services/archive/archiveExtractor';
 import { getFileExtension } from '@/services/archive/naturalSort';
 import {
@@ -137,12 +140,38 @@ export const useDownloadManager = create<DownloadManagerState>((set, get) => {
         ),
       }));
 
-      // 3. Execute download strategy: image list (MangaDex) vs archive (Internet Archive / OPDS)
-      if (task.issue.sourceType === 'mangadex' || task.issue.fileFormat === 'images') {
-        const pageUrls =
-          task.issue.pageUrls && task.issue.pageUrls.length > 0
-            ? task.issue.pageUrls
-            : await resolveMangaDexChapterPages(task.issue.sourceIssueId);
+      // 3. Execute download strategy: image list (MangaDex / Paperback) vs archive (Internet Archive / OPDS)
+      if (
+        task.issue.sourceType === 'mangadex' ||
+        task.issue.sourceType === 'paperback' ||
+        task.issue.fileFormat === 'images'
+      ) {
+        let pageUrls: string[] = task.issue.pageUrls ?? [];
+        let pageHeaders: Record<string, string> | undefined;
+
+        if (pageUrls.length === 0) {
+          if (task.issue.sourceType === 'paperback') {
+            const [installedId, mangaId, chapterId] = task.issue.sourceIssueId.split('::');
+            const installed = await getInstalledPaperbackSourceById(installedId);
+            if (!installed) {
+              throw new Error('Paperback extension is no longer installed.');
+            }
+            const resolved = await resolvePaperbackChapterPages(
+              installed,
+              mangaId,
+              chapterId,
+              createSqlitePaperbackStateAdapter(installed.id)
+            );
+            pageUrls = resolved.pages;
+            pageHeaders = resolved.headers;
+          } else {
+            pageUrls = await resolveMangaDexChapterPages(task.issue.sourceIssueId);
+          }
+        }
+
+        if (pageUrls.length === 0) {
+          throw new Error('Chapter returned no downloadable image pages.');
+        }
 
         const pagesDir = getIssuePagesDir(localIssue.id);
         if (pagesDir.exists) pagesDir.delete();
@@ -159,6 +188,7 @@ export const useDownloadManager = create<DownloadManagerState>((set, get) => {
           const pageFile = new File(pagesDir, `${String(i + 1).padStart(4, '0')}.${ext}`);
           const saved = await File.downloadFileAsync(pageUrls[i], pageFile, {
             idempotent: true,
+            headers: pageHeaders,
           });
           if (i === 0) firstPageUri = saved.uri;
           updateProgress(task.id, (i + 1) / pageUrls.length);
